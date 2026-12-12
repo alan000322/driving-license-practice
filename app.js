@@ -1,7 +1,10 @@
 'use strict';
 
 const STORAGE_KEY = 'tw-car-license-practice.v1';
+const STORAGE_VERSION = 2;
 const ROUND_SIZE = 20;
+const PUBLIC_SITE = 'https://alan000322.github.io/driving-license-practice/';
+const INVALID_RECORD = '這份 JSON 有無法辨識的作答紀錄。';
 const bank = globalThis.QUESTION_BANK;
 const questions = bank?.questions ?? [];
 const questionById = new Map(questions.map(question => [question.id, question]));
@@ -13,15 +16,22 @@ const announcement = document.querySelector('#announcement');
 
 let state = readState();
 let draft = null;
+let importNotice = null;
 
-function readState(fallback = { progress: {}, round: null }) {
+function readState(fallback = { version: STORAGE_VERSION, progress: {}, round: null }) {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved?.progress && typeof saved.progress === 'object' && !Array.isArray(saved.progress)) {
       const round = saved.round;
-      if (round?.ids && (!Array.isArray(round.ids) || !round.ids.length ||
+      if (round && (!Array.isArray(round.ids) || !round.ids.length ||
           !round.ids.every(id => questionById.has(id)))) {
         saved.round = null;
+      }
+      if ((saved.version ?? 1) < STORAGE_VERSION) {
+        for (const id of roundWrongIds(saved.round)) {
+          recordWrongAnswer(saved.progress[id] ??= {}, saved.round.answers[id]);
+        }
+        saved.version = STORAGE_VERSION;
       }
       return saved;
     }
@@ -73,15 +83,199 @@ function startRound(current) {
   return true;
 }
 
+function roundWrongIds(round) {
+  if (!round) return [];
+  return round.ids.filter(id => {
+    const choice = round.answers?.[id];
+    return validChoice(id, choice) && choice !== questionById.get(id).answer;
+  });
+}
+
+function validChoice(id, choice) {
+  return Number.isInteger(choice) && choice >= 0 && choice < (questionById.get(id)?.options.length ?? 0);
+}
+
+function recordWrongAnswer(progress, choice) {
+  progress.wrongCount = Math.min(Number.MAX_SAFE_INTEGER, (progress.wrongCount ?? 0) + 1);
+  progress.lastWrongChoice = choice;
+}
+
 function recordAnswer(current, id, choice) {
   const round = current.round;
   const question = questionById.get(id);
   if (!round || round.completed || round.ids[round.index] !== id ||
-      Object.hasOwn(round.answers, id) || !Number.isInteger(choice) ||
-      choice < 0 || choice >= question.options.length) return;
+      Object.hasOwn(round.answers, id) || !validChoice(id, choice)) return;
   round.answers[id] = choice;
   const progress = (current.progress[id] ??= {});
   if (choice === question.answer) progress.correct = Math.min(2, (progress.correct ?? 0) + 1);
+  else recordWrongAnswer(progress, choice);
+}
+
+function exportData(current, category, now) {
+  const header = {
+    version: 1,
+    category,
+    exportedAt: now.toISOString(),
+    source: { name: '交通部公路局', revision: bank.revision, url: bank.source },
+  };
+  if (category === 'progress') {
+    const progress = Object.fromEntries(Object.entries(current.progress).filter(([, record]) =>
+      record.correct || record.wrongCount || record.marked));
+    return { ...header, count: Object.keys(progress).length, progress, round: current.round };
+  }
+
+  const fromRound = category === 'round-wrong';
+  const selected = fromRound
+    ? roundWrongIds(current.round).map(id => questionById.get(id))
+    : questions.filter(({ id }) => category === 'marked'
+      ? current.progress[id]?.marked : current.progress[id]?.wrongCount > 0);
+  return {
+    ...header,
+    count: selected.length,
+    questions: selected.map(question => {
+      const progress = current.progress[question.id] ?? {};
+      const choice = fromRound ? current.round.answers[question.id] : progress.lastWrongChoice;
+      return {
+        id: question.id,
+        prompt: question.prompt || '這個圖示代表什麼？',
+        sourcePage: question.page,
+        sourceUrl: `${bank.source}#page=${question.page}`,
+        imageUrls: (question.images ?? []).map(path => new URL(path, PUBLIC_SITE).href),
+        options: question.options.map((text, index) => ({
+          number: index + 1,
+          text,
+          imageUrl: question.optionImages ? new URL(question.optionImages[index], PUBLIC_SITE).href : null,
+        })),
+        correctOption: question.answer + 1,
+        correctCount: progress.correct ?? 0,
+        wrongOption: Number.isInteger(choice) ? choice + 1 : null,
+        wrongCount: progress.wrongCount ?? 0,
+        marked: !!progress.marked,
+      };
+    }),
+  };
+}
+
+function downloadExport(category) {
+  const now = new Date();
+  const data = exportData(readState(state), category, now);
+  if (!data.count && category !== 'progress') return;
+  const file = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `driving-license-${category}-${now.toISOString().slice(0, 10)}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // Keep the URL alive while the browser starts the download.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  announcement.textContent = category === 'progress' ? '已匯出作答進度備份' : `已匯出 ${data.count} 題`;
+}
+
+function isRecord(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function importRecord(id, record) {
+  if (!questionById.has(id) || !isRecord(record)) throw new Error(INVALID_RECORD);
+  const { correct = 0, wrongCount = 0, lastWrongChoice = null, marked = false } = record;
+  if (!Number.isInteger(correct) || correct < 0 || correct > 2 ||
+      !Number.isSafeInteger(wrongCount) || wrongCount < 0 || typeof marked !== 'boolean' ||
+      (lastWrongChoice !== null && (!wrongCount || !validChoice(id, lastWrongChoice) ||
+        lastWrongChoice === questionById.get(id).answer))) {
+    throw new Error(INVALID_RECORD);
+  }
+  return { correct, wrongCount, lastWrongChoice, marked };
+}
+
+function importRound(round) {
+  if (round === null) return null;
+  if (!isRecord(round)) throw new Error(INVALID_RECORD);
+  const { ids, index, answers, completed } = round;
+  if (!Array.isArray(ids) || !ids.length || ids.length > ROUND_SIZE ||
+      new Set(ids).size !== ids.length || !ids.every(id => questionById.has(id)) ||
+      !Number.isInteger(index) || index < 0 || index >= ids.length ||
+      typeof completed !== 'boolean' || !isRecord(answers)) {
+    throw new Error(INVALID_RECORD);
+  }
+  const allowedIds = new Set(ids.slice(0, index + 1).map(String));
+  if (Object.entries(answers).some(([id, choice]) => !allowedIds.has(id) || !validChoice(Number(id), choice)) ||
+      !ids.slice(0, index).every(id => Object.hasOwn(answers, id)) ||
+      (completed && (index !== ids.length - 1 || !Object.hasOwn(answers, ids[index])))) {
+    throw new Error(INVALID_RECORD);
+  }
+  return { ids, index, answers, completed };
+}
+
+function parseImport(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('檔案不是有效的 JSON。');
+  }
+  if (data?.version !== 1 || data.source?.url !== bank.source || data.source?.revision !== bank.revision) {
+    throw new Error('請選擇由這個題庫匯出的 JSON。');
+  }
+  if (data.category === 'progress' && isRecord(data.progress)) {
+    const progress = Object.fromEntries(Object.entries(data.progress).map(([key, record]) => {
+      const id = Number(key);
+      if (String(id) !== key) throw new Error(INVALID_RECORD);
+      return [id, importRecord(id, record)];
+    }));
+    return { progress, round: importRound(data.round) };
+  }
+  if (!['wrong', 'round-wrong', 'marked'].includes(data.category) || !Array.isArray(data.questions)) {
+    throw new Error('請選擇作答進度備份、錯題或已標記題目的 JSON。');
+  }
+  const progress = {};
+  for (const question of data.questions) {
+    if (!isRecord(question) || !questionById.has(question.id) || Object.hasOwn(progress, question.id)) {
+      throw new Error(INVALID_RECORD);
+    }
+    const { id, correctCount, wrongOption, wrongCount, marked } = question;
+    if (wrongOption != null && !Number.isInteger(wrongOption)) throw new Error(INVALID_RECORD);
+    progress[id] = importRecord(id, {
+      correct: correctCount,
+      wrongCount,
+      lastWrongChoice: wrongOption == null ? null : wrongOption - 1,
+      marked: data.category === 'marked' ? true : marked,
+    });
+  }
+  return { progress, round: null };
+}
+
+function mergeImport(current, incoming) {
+  for (const [id, record] of Object.entries(incoming.progress)) {
+    const existing = current.progress[id] ??= {};
+    const existingWrong = existing.wrongCount ?? 0;
+    if (record.lastWrongChoice !== null &&
+        (record.wrongCount > existingWrong || !Number.isInteger(existing.lastWrongChoice))) {
+      existing.lastWrongChoice = record.lastWrongChoice;
+    }
+    existing.correct = Math.max(existing.correct ?? 0, record.correct);
+    existing.wrongCount = Math.max(existingWrong, record.wrongCount);
+    existing.marked = !!(existing.marked || record.marked);
+  }
+  const restored = !!incoming.round && (!current.round || (current.round.completed && !incoming.round.completed));
+  if (restored) current.round = incoming.round;
+  return restored;
+}
+
+async function importProgress(file) {
+  try {
+    const incoming = parseImport(await file.text());
+    const count = Object.keys(incoming.progress).length;
+    const restored = await changeState(current => mergeImport(current, incoming));
+    let message = count ? `已匯入 ${count} 題的作答紀錄。` : '這份備份沒有逐題作答紀錄。';
+    if (restored) message += ' 已帶回備份中的練習。';
+    else if (incoming.round) message += ' 已保留本機這一輪的練習。';
+    importNotice = { message, error: false };
+  } catch (error) {
+    importNotice = { message: error.message || '無法讀取這個檔案。', error: true };
+  }
+  render('#import-trigger');
 }
 
 function icon(name, extra = 'icon') {
@@ -216,8 +410,25 @@ function reviewItem(question, answer, expanded) {
 }
 
 function reviewMarkup(marked, expanded) {
+  const wrongCount = questions.filter(({ id }) => state.progress[id]?.wrongCount > 0).length;
   return `<section class="study">
-    <div class="page-heading"><h1 tabindex="-1">待複習</h1><span>${marked.length} 題</span></div>
+    <div class="page-heading">
+      <div class="heading-count"><h1 tabindex="-1">待複習</h1><span>${marked.length} 題</span></div>
+      <div class="transfer-actions">
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+        <button type="button" class="button" id="import-trigger" data-action="import">${icon('upload')}匯入 JSON</button>
+        <details class="export-options">
+          <summary class="button">${icon('download')}匯出 JSON</summary>
+          <div class="export-options-panel">
+            <button class="button" data-action="export" data-category="wrong" ${wrongCount ? '' : 'disabled'}>曾答錯的題目<span>${wrongCount} 題</span></button>
+            <button class="button" data-action="export" data-category="marked" ${marked.length ? '' : 'disabled'}>已標記的題目<span>${marked.length} 題</span></button>
+            <button class="button" data-action="export" data-category="progress">完整作答進度</button>
+          </div>
+        </details>
+      </div>
+    </div>
+    ${importNotice ? `<p class="import-notice${importNotice.error ? ' incorrect' : ''}" role="status">
+      ${icon(importNotice.error ? 'x' : 'check')}${escapeText(importNotice.message)}</p>` : ''}
     ${marked.length
       ? `<div class="review-list">${marked.map(question => reviewItem(question, undefined, expanded)).join('')}</div>`
       : '<div class="panel empty"><p>練習時點「標記不確定」，題目就會出現在這裡。</p><a class="button" href="#home">返回首頁</a></div>'}
@@ -225,7 +436,7 @@ function reviewMarkup(marked, expanded) {
 }
 
 function resultsMarkup(round, expanded) {
-  const wrong = round.ids.filter(id => round.answers[id] !== questionById.get(id).answer);
+  const wrong = roundWrongIds(round);
   const correct = round.ids.length - wrong.length;
   const remaining = questions.some(({ id }) => !(state.progress[id]?.correct >= 2));
   return `<section class="study">
@@ -237,7 +448,9 @@ function resultsMarkup(round, expanded) {
         <a class="button" href="#home">返回首頁</a>
       </div>
     </div>
-    ${wrong.length ? `<h2>答錯的題目</h2><div class="review-list">
+    ${wrong.length ? `<div class="page-heading">
+      <h2>答錯的題目</h2><button class="button" data-action="export" data-category="round-wrong">${icon('download')}匯出 JSON</button>
+    </div><div class="review-list">
       ${wrong.map(id => reviewItem(questionById.get(id), round.answers[id], expanded)).join('')}</div>` : ''}
   </section>`;
 }
@@ -246,7 +459,7 @@ function render(focusSelector = '') {
   const route = location.hash.slice(1);
   const round = state.round;
   const marked = questions.filter(({ id }) => state.progress[id]?.marked);
-  const expanded = new Set([...app.querySelectorAll('details[open]')].map(item => Number(item.dataset.question)));
+  const expanded = new Set([...app.querySelectorAll('.review-item[open]')].map(item => Number(item.dataset.question)));
   countBadge.textContent = marked.length;
   countBadge.hidden = !marked.length;
   if (route === 'review') reviewLink.setAttribute('aria-current', 'page');
@@ -273,6 +486,12 @@ function show(route) {
 }
 
 app.addEventListener('change', event => {
+  if (event.target.id === 'import-file') {
+    const [file] = event.target.files;
+    event.target.value = '';
+    if (file) void importProgress(file);
+    return;
+  }
   if (event.target.name !== 'choice') return;
   const form = event.target.form;
   draft = { id: Number(form.dataset.id), choice: Number(event.target.value) };
@@ -310,6 +529,15 @@ app.addEventListener('click', async event => {
     draft = null;
     if (completed) show('results');
     else render('h1');
+  } else if (action === 'import') {
+    app.querySelector('#import-file').click();
+  } else if (action === 'export') {
+    downloadExport(button.dataset.category);
+    const menu = button.closest('.export-options');
+    if (menu) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
   } else if (action === 'mark') {
     const marked = await changeState(current => {
       const progress = (current.progress[id] ??= {});
@@ -322,6 +550,7 @@ app.addEventListener('click', async event => {
 });
 
 window.addEventListener('hashchange', () => {
+  importNotice = null;
   render('h1');
   window.scrollTo(0, 0);
 });
