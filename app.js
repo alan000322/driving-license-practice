@@ -109,8 +109,8 @@ function drawQuestions(pool, progress, count = ROUND_SIZE, random = Math.random)
   return selection;
 }
 
-function startRound(current) {
-  if (current.round && !current.round.completed) return true;
+function startRound(current, replaceRound = false) {
+  if (!replaceRound && current.round && !current.round.completed) return true;
   const ids = drawQuestions(practicePool(), current.progress);
   if (!ids.length) return false;
   current.round = { ids, index: 0, answers: {}, completed: false };
@@ -378,13 +378,18 @@ function homeMarkup(markedCount) {
       ${icon('car')}
       <h1 tabindex="-1">汽車筆試</h1>
       <p>${subtitle}</p>
-      ${!resume ? `<details class="topic-picker" ${chosenTopics.size ? 'open' : ''}>
-        <summary>${icon('sliders')} 選擇加強題型 ${icon('chevron')}</summary>
-        <fieldset><legend class="sr-only">加強題型，可複選</legend>
-          <button type="button" class="chip" data-action="general" aria-pressed="${!chosenTopics.size}">一般出題</button>
-          ${topics.map(([key,label]) => `<label class="chip"><input type="checkbox" data-topic="${key}" ${chosenTopics.has(key) ? 'checked' : ''}>${label}</label>`).join('')}
-        </fieldset></details>` : ''}
-      ${resume || available ? `<button class="button primary" data-action="start">${icon('play')}${primaryLabel}</button>` : ''}
+      <div class="practice-actions">
+        ${resume || mastered < questions.length ? `<button class="button primary" data-action="start">${icon('play')}${resume ? primaryLabel : '一般練習'}</button>` : ''}
+        <details class="topic-picker" ${chosenTopics.size ? 'open' : ''}>
+          <summary class="button">${icon('sliders')}加強練習${icon('chevron')}</summary>
+          <fieldset><legend class="sr-only">加強題型，可複選</legend>
+            ${topics.map(([key,label]) => `<label class="chip"><input type="checkbox" data-topic="${key}" ${chosenTopics.has(key) ? 'checked' : ''}>${label}</label>`).join('')}
+          </fieldset>
+          <button class="button" data-action="focused" ${!chosenTopics.size || !available ? 'disabled' : ''}>
+            ${resume ? '結束本輪，開始加強' : '開始加強'}${chosenTopics.size ? ` · ${count} 題` : ''}
+          </button>
+        </details>
+      </div>
       ${round?.completed ? '<a class="last-round" href="#results">查看上輪結果</a>' : ''}
     </section>
     <section class="panel stats">
@@ -574,10 +579,14 @@ app.addEventListener('click', async event => {
   const action = button.dataset.action;
   if (action === 'configure') {
     show('home');
-  } else if (action === 'general') {
-    chosenTopics.clear();
-    render('.topic-picker summary');
+  } else if (action === 'focused') {
+    if (chosenTopics.size && await changeState(current => startRound(current, true))) {
+      chosenTopics.clear();
+      draft = null;
+      show('practice');
+    } else render('h1');
   } else if (action === 'start') {
+    chosenTopics.clear();
     if (await changeState(startRound)) show('practice');
     else render('h1');
   } else if (action === 'next') {
