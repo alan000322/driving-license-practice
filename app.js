@@ -8,6 +8,40 @@ const INVALID_RECORD = '這份 JSON 有無法辨識的作答紀錄。';
 const bank = globalThis.QUESTION_BANK;
 const questions = bank?.questions ?? [];
 const questionById = new Map(questions.map(question => [question.id, question]));
+// Image-only questions in this edition need the figure itself for classification.
+const signFigures = new Set([
+  1,2,3,59,60,101,102,103,104,105,106,107,108,109,110,111,112,113,114,
+  129,130,131,132,133,134,135,136,176,177,183,184,185,202,211,212,247,
+  252,261,273,279,299,305,306,425,426,427,428,429,430,431,432,433,434,
+  435,436,437,438,439,440,523,528,529,534,570,571,572,573,574,575,576,
+  577,578,579,605,606,610,655,656,657,658,659,660,661,662,663,664,665,
+  666,667,668,669,677,678,679,680,681,682,683,684,685,686,687,688,690,
+  715,717,723,728,731,733,740,756,758,772,773,855,856,884,885,886,887,915,969
+]);
+const signalFigures = new Set([233,441,442,443,444,689]);
+const topics = [
+  ['fine', '罰鍰金額', (q, text) => /罰鍰|罰金|罰款|處罰|處新臺幣|處新台幣/.test(text) && q.options.some(option => /[0-9０-９一二三四五六七八九十百千萬][\d０-９,，.萬千百十\s]*元/.test(option))],
+  ['dui', '酒駕・毒駕', (_, text) => /酒駕|酒後|飲酒|酒精|酒測|醉酒|拒測|毒駕|毒品|毒性|吸毒|麻醉藥|迷幻藥/.test(text)],
+  ['signals', '號誌圖片', q => signalFigures.has(q.id)],
+  ['lines', '道路標線', (_, text) => /標線|雙實線|白實線|黃實線|黃虛線|白虛線|網狀線|停止線|分向限制線|路面邊線|槽化線|讓路線|斑馬線|車道線|近障礙物線/.test(text)],
+  ['license', '吊扣・吊銷駕照', (_, text) => /(?:吊扣|吊銷)[^。！？]{0,24}(?:駕照|駕駛執照)|(?:駕照|駕駛執照)[^。！？]{0,12}(?:吊扣|吊銷)/.test(text)],
+  ['signs', '標誌圖片', q => signFigures.has(q.id)],
+  ['priority', '路口與行人路權', (_, text) => /優先通行|路權|停讓|禮讓行人|行人穿越道|無號誌交岔路口|幹支線/.test(text)],
+  ['highway', '高速與快速公路', (_, text) => /高速公路|快速公路|國道|交流道|匝道/.test(text)],
+  ['emergency', '事故與應變', (_, text) => /急救|事故現場|肇事|爆胎|煞車失靈|緊急避難|車輛失火/.test(text)],
+];
+const tagsById = new Map(questions.map(q => {
+  const text = [q.prompt, ...q.options].join(' ');
+  return [q.id, topics.filter(([, , matches]) => matches(q, text)).map(([key]) => key)];
+}));
+const chosenTopics = new Set();
+function practicePool() {
+  return chosenTopics.size ? questions.filter(q => tagsById.get(q.id).some(key => chosenTopics.has(key))) : questions;
+}
+function topicLabels(id) {
+  return topics.filter(([key]) => tagsById.get(id).includes(key))
+    .map(([, label]) => '<span>' + label + '</span>').join('');
+}
 const app = document.querySelector('#app');
 const countBadge = document.querySelector('#marked-count');
 const reviewLink = document.querySelector('#review-link');
@@ -77,7 +111,7 @@ function drawQuestions(pool, progress, count = ROUND_SIZE, random = Math.random)
 
 function startRound(current) {
   if (current.round && !current.round.completed) return true;
-  const ids = drawQuestions(questions, current.progress);
+  const ids = drawQuestions(practicePool(), current.progress);
   if (!ids.length) return false;
   current.round = { ids, index: 0, answers: {}, completed: false };
   return true;
@@ -329,7 +363,7 @@ function markButton(question, remove = false) {
 
 function homeMarkup(markedCount) {
   const mastered = questions.filter(({ id }) => state.progress[id]?.correct >= 2).length;
-  const available = questions.length - mastered;
+  const available = practicePool().filter(q => !(state.progress[q.id]?.correct >= 2)).length;
   const round = state.round;
   const resume = round && !round.completed;
   const count = Math.min(ROUND_SIZE, available);
@@ -337,13 +371,19 @@ function homeMarkup(markedCount) {
   const primaryLabel = resume ? '繼續練習' : `開始 ${count} 題練習`;
   const subtitle = resume
     ? `本輪已作答 ${Object.keys(round.answers).length}／${round.ids.length} 題`
-    : (available ? `從公路局題庫隨機抽 ${count} 題。` : '題庫的每一題都已答對兩次。');
+    : (available ? `${chosenTopics.size ? '加強練習' : '一般練習'} · ${count} 題` : '目前範圍已全部掌握。');
 
   return `<div class="dashboard">
     <section class="panel hero">
       ${icon('car')}
       <h1 tabindex="-1">汽車筆試</h1>
       <p>${subtitle}</p>
+      ${!resume ? `<details class="topic-picker" ${chosenTopics.size ? 'open' : ''}>
+        <summary>${icon('sliders')} 選擇加強題型 ${icon('chevron')}</summary>
+        <fieldset><legend class="sr-only">加強題型，可複選</legend>
+          <button type="button" class="chip" data-action="general" aria-pressed="${!chosenTopics.size}">一般出題</button>
+          ${topics.map(([key,label]) => `<label class="chip"><input type="checkbox" data-topic="${key}" ${chosenTopics.has(key) ? 'checked' : ''}>${label}</label>`).join('')}
+        </fieldset></details>` : ''}
       ${resume || available ? `<button class="button primary" data-action="start">${icon('play')}${primaryLabel}</button>` : ''}
       ${round?.completed ? '<a class="last-round" href="#results">查看上輪結果</a>' : ''}
     </section>
@@ -380,6 +420,7 @@ function practiceMarkup(round) {
     <progress aria-label="本輪已作答題數" value="${Object.keys(round.answers).length}" max="${round.ids.length}"></progress>
     <article class="panel quiz">
       <div class="quiz-meta"><span class="question-id">原題 #${id}</span>${markButton(question)}</div>
+      <div class="topic-tags">${topicLabels(id)}</div>
       <h1 class="question" tabindex="-1">${escapeText(prompt)}</h1>
       ${figuresMarkup(question)}
       ${submitted ? `<div class="option-list">${optionsMarkup(question, answer, false)}</div>
@@ -399,6 +440,7 @@ function reviewItem(question, answer, expanded) {
   return `<details class="review-item" data-question="${question.id}" ${expanded.has(question.id) ? 'open' : ''}>
     <summary><span class="question-id">#${question.id}</span><span>${escapeText(prompt)}</span>${icon('chevron')}</summary>
     <div class="review-body">
+      <div class="topic-tags">${topicLabels(question.id)}</div>
       ${figuresMarkup(question)}
       <div class="option-list">${optionsMarkup(question, answer, false)}</div>
       <div class="review-controls">
@@ -444,7 +486,7 @@ function resultsMarkup(round, expanded) {
       <h1 tabindex="-1">本輪結果</h1>
       <p>答對 <strong>${correct}／${round.ids.length}</strong> 題</p>
       <div class="result-actions">
-        ${remaining ? '<button class="button primary" data-action="start">再練一輪</button>' : ''}
+        ${remaining ? '<button class="button primary" data-action="configure">再練一輪</button>' : ''}
         <a class="button" href="#home">返回首頁</a>
       </div>
     </div>
@@ -460,6 +502,13 @@ function render(focusSelector = '') {
   const round = state.round;
   const marked = questions.filter(({ id }) => state.progress[id]?.marked);
   const expanded = new Set([...app.querySelectorAll('.review-item[open]')].map(item => Number(item.dataset.question)));
+  const answered = questions.filter(({ id }) => state.progress[id]?.correct || state.progress[id]?.wrongCount ||
+    Object.hasOwn(round?.answers ?? {}, id)).length;
+  const coverage = document.querySelector('#coverage');
+  coverage.max = questions.length || 1;
+  coverage.value = answered;
+  coverage.title = `已作答 ${answered}／${questions.length} 題（${(100 * answered / coverage.max).toFixed(1)}%）`;
+  coverage.setAttribute('aria-valuetext', coverage.title);
   countBadge.textContent = marked.length;
   countBadge.hidden = !marked.length;
   if (route === 'review') reviewLink.setAttribute('aria-current', 'page');
@@ -486,6 +535,15 @@ function show(route) {
 }
 
 app.addEventListener('change', event => {
+  if (event.target.dataset.topic) {
+    const key = event.target.dataset.topic;
+    if (event.target.checked) chosenTopics.add(key);
+    else chosenTopics.delete(key);
+    render();
+    app.querySelector('.topic-picker').open = true;
+    app.querySelector(`[data-topic="${key}"]`).focus();
+    return;
+  }
   if (event.target.id === 'import-file') {
     const [file] = event.target.files;
     event.target.value = '';
@@ -514,7 +572,12 @@ app.addEventListener('click', async event => {
   if (!button) return;
   const id = Number(button.dataset.id);
   const action = button.dataset.action;
-  if (action === 'start') {
+  if (action === 'configure') {
+    show('home');
+  } else if (action === 'general') {
+    chosenTopics.clear();
+    render('.topic-picker summary');
+  } else if (action === 'start') {
     if (await changeState(startRound)) show('practice');
     else render('h1');
   } else if (action === 'next') {

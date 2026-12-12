@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f6f3">
+  <meta name="theme-color" content="#faf8f4">
   <meta name="description" content="用公路局汽車筆試題庫練習，每輪隨機 20 題，標記不確定的題目集中複習。">
   <title>駕照練習・汽車筆試</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
@@ -21,8 +21,10 @@
     <symbol id="x" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
     <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
     <symbol id="upload" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></symbol>
   </svg>
+  <progress id="coverage" aria-label="題庫作答覆蓋率" value="0" max="1090"></progress>
   <header class="site-header">
     <div class="shell header-inner">
       <a class="brand" href="#home">
