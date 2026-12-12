@@ -19,8 +19,30 @@ const signFigures = new Set([
   715,717,723,728,731,733,740,756,758,772,773,855,856,884,885,886,887,915,969
 ]);
 const signalFigures = new Set([233,441,442,443,444,689]);
+// Reviewed against the 2026-12-02 bank. Values are the zero-based distractor
+// showing a higher fine, longer restriction, or more severe stated disposition.
+const hasFineAmount = (q, text) => /罰鍰|罰金|罰款|處罰|處新臺幣|處新台幣/.test(text) && q.options.some(option => /[0-9０-９一二三四五六七八九十百千萬][\d０-９,，.萬千百十\s]*元/.test(option));
+const heavierAlternative = new Map([
+  [28,2],[48,0],[51,1],[52,0],[62,2],[78,0],[86,1],
+  [100,0],[159,2],[168,0],[190,1],[200,1],[230,2],[239,0],[245,0],
+  [302,2],[308,2],[326,1],[342,2],[343,0],
+  [358,2],[367,2],[368,0],[373,2],[377,2],[378,1],[403,2],
+  [464,0],[497,0],[588,2],[704,2],[705,1],[780,2],[804,1],[863,2],
+  [878,2],[960,2],[963,2],[1037,0],
+]);
+// Reviewed mechanical systems, inspection, servicing and fault diagnosis in this edition.
+const maintenanceQuestions = new Set([
+  143,162,163,172,182,204,205,703,708,898,914,951,952,970,971,975,976,977,978,
+  980,981,982,985,986,987,988,989,990,992,994,996,999,1000,1001,1002,1004,
+  1005,1006,1007,1008,1009,1011,1012,1013,1014,1015,1016,1017,1018,1019,
+  1020,1022,1023,1024,1025,1026,1031,1032,1038,1040,1041,1042,1043,1044,
+  1045,1046,1047,1048,1049,1050,1051,1052,1053,1054,1055,1056,1057,1058,
+  1065,1066,1070,1072,1073,1074,1075,1076,1077,1078,1079,1080,1081,1082,
+  1083,1084,1088,
+]);
 const topics = [
-  ['fine', '罰鍰金額', (q, text) => /罰鍰|罰金|罰款|處罰|處新臺幣|處新台幣/.test(text) && q.options.some(option => /[0-9０-９一二三四五六七八九十百千萬][\d０-９,，.萬千百十\s]*元/.test(option))],
+  ['maintenance', '汽車維修保養', q => maintenanceQuestions.has(q.id)],
+  ['fine', '罰鍰金額', hasFineAmount],
   ['dui', '酒駕・毒駕', (_, text) => /酒駕|酒後|飲酒|酒精|酒測|醉酒|拒測|毒駕|毒品|毒性|吸毒|麻醉藥|迷幻藥/.test(text)],
   ['signals', '號誌圖片', q => signalFigures.has(q.id)],
   ['lines', '道路標線', (_, text) => /標線|雙實線|白實線|黃實線|黃虛線|白虛線|網狀線|停止線|分向限制線|路面邊線|槽化線|讓路線|斑馬線|車道線|近障礙物線/.test(text)],
@@ -30,6 +52,14 @@ const topics = [
   ['highway', '高速與快速公路', (_, text) => /高速公路|快速公路|國道|交流道|匝道/.test(text)],
   ['emergency', '事故與應變', (_, text) => /急救|事故現場|肇事|爆胎|煞車失靈|緊急避難|車輛失火/.test(text)],
 ];
+topics.push(['exceptions', '正解非最重處分', q => heavierAlternative.has(q.id)]);
+function exceptionNote(id) {
+  const index = heavierAlternative.get(id);
+  if (index === undefined) return '';
+  const option = questionById.get(id).options[index];
+  return `<aside class="exception-note"><strong>正解非最重處分</strong>
+    <p>選項 ${index + 1} 寫得更重：「${escapeText(option)}」</p></aside>`;
+}
 const tagsById = new Map(questions.map(q => {
   const text = [q.prompt, ...q.options].join(' ');
   return [q.id, topics.filter(([, , matches]) => matches(q, text)).map(([key]) => key)];
@@ -38,8 +68,8 @@ const chosenTopics = new Set();
 function practicePool() {
   return chosenTopics.size ? questions.filter(q => tagsById.get(q.id).some(key => chosenTopics.has(key))) : questions;
 }
-function topicLabels(id) {
-  return topics.filter(([key]) => tagsById.get(id).includes(key))
+function topicLabels(id, answered) {
+  return topics.filter(([key]) => key !== 'exceptions' && (key !== 'maintenance' || answered) && tagsById.get(id).includes(key))
     .map(([, label]) => '<span>' + label + '</span>').join('');
 }
 const app = document.querySelector('#app');
@@ -425,10 +455,11 @@ function practiceMarkup(round) {
     <progress aria-label="本輪已作答題數" value="${Object.keys(round.answers).length}" max="${round.ids.length}"></progress>
     <article class="panel quiz">
       <div class="quiz-meta"><span class="question-id">原題 #${id}</span>${markButton(question)}</div>
-      <div class="topic-tags">${topicLabels(id)}</div>
+      <div class="topic-tags">${topicLabels(id, submitted)}</div>
       <h1 class="question" tabindex="-1">${escapeText(prompt)}</h1>
       ${figuresMarkup(question)}
       ${submitted ? `<div class="option-list">${optionsMarkup(question, answer, false)}</div>
+        ${exceptionNote(id)}
         <div class="quiz-controls">
           <p class="feedback${correct ? '' : ' incorrect'}" tabindex="-1">${icon(correct ? 'check' : 'x')}${correct ? '答對了' : '答錯了'}</p>
           <button class="button primary" data-action="next" data-id="${id}">${atEnd ? '查看結果' : '下一題'}</button>
@@ -445,9 +476,10 @@ function reviewItem(question, answer, expanded) {
   return `<details class="review-item" data-question="${question.id}" ${expanded.has(question.id) ? 'open' : ''}>
     <summary><span class="question-id">#${question.id}</span><span>${escapeText(prompt)}</span>${icon('chevron')}</summary>
     <div class="review-body">
-      <div class="topic-tags">${topicLabels(question.id)}</div>
+      <div class="topic-tags">${topicLabels(question.id, Number.isInteger(answer) || state.progress[question.id]?.correct || state.progress[question.id]?.wrongCount)}</div>
       ${figuresMarkup(question)}
       <div class="option-list">${optionsMarkup(question, answer, false)}</div>
+      ${Number.isInteger(answer) || state.progress[question.id]?.correct || state.progress[question.id]?.wrongCount ? exceptionNote(question.id) : ''}
       <div class="review-controls">
         ${markButton(question, !Number.isInteger(answer))}
         <a href="${escapeText(bank.source)}#page=${question.page}" target="_blank" rel="noopener">原題 PDF 第 ${question.page} 頁</a>

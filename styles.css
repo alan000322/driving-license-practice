@@ -194,3 +194,5 @@ label.option:hover, .option:has(input:checked) { background: #f4f4fa; border-col
 .practice-actions:has(.topic-picker[open]) .topic-picker { flex-basis:100%; }
 .topic-picker .button { border:1px solid #805073; background:white; color:var(--green); }
 .topic-picker fieldset { margin-block:10px; }
+
+.exception-note { margin-top:14px; padding:10px 12px; border-inline-start:3px solid #e07b42; background:#fff8da; font-size:.9375rem; }
