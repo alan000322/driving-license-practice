@@ -41,6 +41,7 @@ const maintenanceQuestions = new Set([
   1083,1084,1088,
 ]);
 const topics = [
+  ['images', '全部圖片題', q => Boolean(q.images?.length || q.optionImages?.length)],
   ['maintenance', '汽車維修保養', q => maintenanceQuestions.has(q.id)],
   ['fine', '罰鍰金額', hasFineAmount],
   ['dui', '酒駕・毒駕', (_, text) => /酒駕|酒後|飲酒|酒精|酒測|醉酒|拒測|毒駕|毒品|毒性|吸毒|麻醉藥|迷幻藥/.test(text)],
