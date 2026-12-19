@@ -18,6 +18,10 @@ const signFigures = new Set([
   666,667,668,669,677,678,679,680,681,682,683,684,685,686,687,688,690,
   715,717,723,728,731,733,740,756,758,772,773,855,856,884,885,886,887,915,969
 ]);
+const markingFigures = new Set([
+  115,116,117,118,119,120,121,122,123,124,125,126,127,128,137,138,
+  214,235,242,248,445,446,531,580,670,671,672,673,674,725,760,774,779,
+]);
 const signalFigures = new Set([233,441,442,443,444,689]);
 // Reviewed against the 2026-12-02 bank. Values are the zero-based distractor
 // showing a higher fine, longer restriction, or more severe stated disposition.
@@ -46,7 +50,8 @@ const topics = [
   ['fine', '罰鍰金額', hasFineAmount],
   ['dui', '酒駕・毒駕', (_, text) => /酒駕|酒後|飲酒|酒精|酒測|醉酒|拒測|毒駕|毒品|毒性|吸毒|麻醉藥|迷幻藥/.test(text)],
   ['signals', '號誌圖片', q => signalFigures.has(q.id)],
-  ['lines', '道路標線', (_, text) => /標線|雙實線|白實線|黃實線|黃虛線|白虛線|網狀線|停止線|分向限制線|路面邊線|槽化線|讓路線|斑馬線|車道線|近障礙物線/.test(text)],
+  ['line-images', '標線圖片題', q => markingFigures.has(q.id)],
+  ['lines', '道路標線', (q, text) => markingFigures.has(q.id) || /標線|雙實線|白實線|黃實線|黃虛線|白虛線|網狀線|停止線|分向限制線|路面邊線|槽化線|讓路線|斑馬線|車道線|近障礙物線/.test(text)],
   ['license', '吊扣・吊銷駕照', (_, text) => /(?:吊扣|吊銷)[^。！？]{0,24}(?:駕照|駕駛執照)|(?:駕照|駕駛執照)[^。！？]{0,12}(?:吊扣|吊銷)/.test(text)],
   ['signs', '標誌圖片', q => signFigures.has(q.id)],
   ['priority', '路口與行人路權', (_, text) => /優先通行|路權|停讓|禮讓行人|行人穿越道|無號誌交岔路口|幹支線/.test(text)],
