@@ -115,6 +115,7 @@ function readState(fallback = { version: STORAGE_VERSION, progress: {}, round: n
         }
         saved.version = STORAGE_VERSION;
       }
+      reconcileRound(saved);
       return saved;
     }
   } catch {
@@ -141,18 +142,31 @@ function changeState(update) {
   return Promise.resolve(apply());
 }
 
+function isMastered(progress, id) {
+  return progress[id]?.correct >= 1;
+}
+
+// Older rounds can still have previously mastered questions waiting to be answered.
+function reconcileRound(current) {
+  const { round, progress } = current;
+  if (!round || round.completed) return;
+  round.ids = round.ids.filter(id => Object.hasOwn(round.answers, id) || !isMastered(progress, id));
+  if (!round.ids.length) {
+    current.round = null;
+  } else if (round.index >= round.ids.length) {
+    round.index = round.ids.length - 1;
+    round.completed = true;
+  }
+}
+
 function drawQuestions(pool, progress, count = ROUND_SIZE, random = Math.random) {
-  const candidates = pool.flatMap(({ id }) => {
-    const correct = progress[id]?.correct ?? 0;
-    if (correct >= 2) return [];
-    return [{ id, weight: correct === 1 ? 1 : 4 }];
-  });
+  const candidates = pool.filter(({ id }) => !isMastered(progress, id));
   const selection = [];
   while (selection.length < count && candidates.length) {
-    const total = candidates.reduce((sum, item) => sum + item.weight, 0);
-    let ticket = random() * total;
-    const index = candidates.findIndex(item => (ticket -= item.weight) < 0);
-    selection.push(candidates.splice(index, 1)[0].id);
+    const index = Math.floor(random() * candidates.length);
+    selection.push(candidates[index].id);
+    candidates[index] = candidates[candidates.length - 1];
+    candidates.pop();
   }
   return selection;
 }
@@ -343,7 +357,8 @@ function mergeImport(current, incoming) {
   }
   const restored = !!incoming.round && (!current.round || (current.round.completed && !incoming.round.completed));
   if (restored) current.round = incoming.round;
-  return restored;
+  reconcileRound(current);
+  return restored && !!current.round;
 }
 
 async function importProgress(file) {
@@ -353,7 +368,7 @@ async function importProgress(file) {
     const restored = await changeState(current => mergeImport(current, incoming));
     let message = count ? `已匯入 ${count} 題的作答紀錄。` : '這份備份沒有逐題作答紀錄。';
     if (restored) message += ' 已帶回備份中的練習。';
-    else if (incoming.round) message += ' 已保留本機這一輪的練習。';
+    else if (incoming.round && state.round) message += ' 已保留本機這一輪的練習。';
     importNotice = { message, error: false };
   } catch (error) {
     importNotice = { message: error.message || '無法讀取這個檔案。', error: true };
@@ -425,8 +440,8 @@ function progressPool() {
 
 function homeMarkup(markedCount) {
   const pool = progressPool();
-  const mastered = pool.filter(({ id }) => state.progress[id]?.correct >= 2).length;
-  const available = practicePool().filter(q => !(state.progress[q.id]?.correct >= 2)).length;
+  const mastered = pool.filter(({ id }) => isMastered(state.progress, id)).length;
+  const available = practicePool().filter(q => !isMastered(state.progress, q.id)).length;
   const round = state.round;
   const resume = round && !round.completed;
   const count = Math.min(ROUND_SIZE, available);
@@ -442,7 +457,7 @@ function homeMarkup(markedCount) {
       <h1 tabindex="-1">${pool === hazardQuestions ? '機車危險感知' : pool === questions ? '汽機車練習' : '汽車筆試'}</h1>
       <p>${subtitle}</p>
       <div class="practice-actions">
-        ${resume || carQuestions.some(q => !(state.progress[q.id]?.correct >= 2)) ? `<button class="button primary" data-action="start">${icon('play')}${resume ? primaryLabel : pool === carQuestions ? '一般練習' : '汽車一般練習'}</button>` : ''}
+        ${resume || carQuestions.some(q => !isMastered(state.progress, q.id)) ? `<button class="button primary" data-action="start">${icon('play')}${resume ? primaryLabel : pool === carQuestions ? '一般練習' : '汽車一般練習'}</button>` : ''}
         <details class="topic-picker" ${chosenTopics.size ? 'open' : ''}>
           <summary class="button">${icon('sliders')}加強練習${icon('chevron')}</summary>
           <fieldset><legend class="sr-only">加強題型，可複選</legend>
@@ -464,10 +479,10 @@ function homeMarkup(markedCount) {
         </svg>
         <div>
           <strong class="stat-value">${mastered.toLocaleString('zh-TW')} <span class="stat-total">／ ${pool.length.toLocaleString('zh-TW')}</span></strong>
-          <span class="stat-label">累計答對兩次</span>
+          <span class="stat-label">已答對題數</span>
         </div>
       </div>
-      <p class="stats-note">答對一次後較少抽到，答對兩次後停止出題。</p>
+      <p class="stats-note">答對一次後，該題就不再出現。</p>
     </section>
     <a class="panel review-shortcut" href="#review">${icon('bookmark')}
       <span>待複習</span><span class="shortcut-total">${markedCount} 題</span>
@@ -550,7 +565,7 @@ function reviewMarkup(marked, expanded) {
 function resultsMarkup(round, expanded) {
   const wrong = roundWrongIds(round);
   const correct = round.ids.length - wrong.length;
-  const remaining = questions.some(({ id }) => !(state.progress[id]?.correct >= 2));
+  const remaining = questions.some(({ id }) => !isMastered(state.progress, id));
   return `<section class="study">
     <div class="panel result">
       <h1 tabindex="-1">本輪結果</h1>
