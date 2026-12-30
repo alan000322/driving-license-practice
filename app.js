@@ -6,7 +6,18 @@ const ROUND_SIZE = 20;
 const PUBLIC_SITE = 'https://alan000322.github.io/driving-license-practice/';
 const INVALID_RECORD = '這份 JSON 有無法辨識的作答紀錄。';
 const bank = globalThis.QUESTION_BANK;
-const questions = bank?.questions ?? [];
+const carQuestions = bank?.questions ?? [];
+const hazardSource = 'https://www.cc-driving.com.tw/pdf/ZH-240823.pdf';
+const hazardQuestions = globalThis.HAZARD_QUESTIONS ?? [];
+const questions = [...carQuestions, ...hazardQuestions];
+
+function sourcePage(question) {
+  return (question.video ? hazardSource : bank.source) + '#page=' + question.page;
+}
+
+function questionLabel(question) {
+  return question.video ? '機車 #' + question.number : '#' + question.id;
+}
 const questionById = new Map(questions.map(question => [question.id, question]));
 // Image-only questions in this edition need the figure itself for classification.
 const signFigures = new Set([
@@ -45,6 +56,7 @@ const maintenanceQuestions = new Set([
   1083,1084,1088,
 ]);
 const topics = [
+  ['hazard', '機車危險感知', q => Boolean(q.video)],
   ['images', '全部圖片題', q => Boolean(q.images?.length || q.optionImages?.length)],
   ['maintenance', '汽車維修保養', q => maintenanceQuestions.has(q.id)],
   ['fine', '罰鍰金額', hasFineAmount],
@@ -68,11 +80,11 @@ function exceptionNote(id) {
 }
 const tagsById = new Map(questions.map(q => {
   const text = [q.prompt, ...q.options].join(' ');
-  return [q.id, topics.filter(([, , matches]) => matches(q, text)).map(([key]) => key)];
+  return [q.id, topics.filter(([key, , matches]) => (!q.video || key === 'hazard') && matches(q, text)).map(([key]) => key)];
 }));
 const chosenTopics = new Set();
 function practicePool() {
-  return chosenTopics.size ? questions.filter(q => tagsById.get(q.id).some(key => chosenTopics.has(key))) : questions;
+  return chosenTopics.size ? questions.filter(q => tagsById.get(q.id).some(key => chosenTopics.has(key))) : carQuestions;
 }
 function topicLabels(id, answered) {
   return topics.filter(([key]) => key !== 'exceptions' && (key !== 'maintenance' || answered) && tagsById.get(id).includes(key))
@@ -209,7 +221,8 @@ function exportData(current, category, now) {
         id: question.id,
         prompt: question.prompt || '這個圖示代表什麼？',
         sourcePage: question.page,
-        sourceUrl: `${bank.source}#page=${question.page}`,
+        sourceUrl: sourcePage(question),
+        ...(question.video && { videoUrl: question.video, sourceNumber: question.number }),
         imageUrls: (question.images ?? []).map(path => new URL(path, PUBLIC_SITE).href),
         options: question.options.map((text, index) => ({
           number: index + 1,
@@ -363,6 +376,9 @@ function imageMarkup(path, description) {
 }
 
 function figuresMarkup(question) {
+  if (question.video) {
+    return `<div class="question-figures"><a class="button" href="${escapeText(question.video)}" target="_blank" rel="noopener">${icon('play')}觀看影片 ${question.id}</a></div>`;
+  }
   if (!question.images) return '';
   const multiple = question.images.length > 1;
   return `<div class="question-figures">${question.images.map((path, index) =>
@@ -397,13 +413,24 @@ function markButton(question, remove = false) {
     data-id="${question.id}" ${remove ? '' : `aria-pressed="${marked}"`}>${icon('bookmark')}${label}</button>`;
 }
 
+function progressPool() {
+  if (chosenTopics.has('hazard')) return chosenTopics.size === 1 ? hazardQuestions : questions;
+  const round = state.round;
+  if (!chosenTopics.size && round && (!round.completed || location.hash === '#results')) {
+    const hazardCount = round.ids.filter(id => questionById.get(id).video).length;
+    if (hazardCount) return hazardCount === round.ids.length ? hazardQuestions : questions;
+  }
+  return carQuestions;
+}
+
 function homeMarkup(markedCount) {
-  const mastered = questions.filter(({ id }) => state.progress[id]?.correct >= 2).length;
+  const pool = progressPool();
+  const mastered = pool.filter(({ id }) => state.progress[id]?.correct >= 2).length;
   const available = practicePool().filter(q => !(state.progress[q.id]?.correct >= 2)).length;
   const round = state.round;
   const resume = round && !round.completed;
   const count = Math.min(ROUND_SIZE, available);
-  const percent = mastered / questions.length * 100;
+  const percent = mastered / pool.length * 100;
   const primaryLabel = resume ? '繼續練習' : `開始 ${count} 題練習`;
   const subtitle = resume
     ? `本輪已作答 ${Object.keys(round.answers).length}／${round.ids.length} 題`
@@ -412,10 +439,10 @@ function homeMarkup(markedCount) {
   return `<div class="dashboard">
     <section class="panel hero">
       ${icon('car')}
-      <h1 tabindex="-1">汽車筆試</h1>
+      <h1 tabindex="-1">${pool === hazardQuestions ? '機車危險感知' : pool === questions ? '汽機車練習' : '汽車筆試'}</h1>
       <p>${subtitle}</p>
       <div class="practice-actions">
-        ${resume || mastered < questions.length ? `<button class="button primary" data-action="start">${icon('play')}${resume ? primaryLabel : '一般練習'}</button>` : ''}
+        ${resume || carQuestions.some(q => !(state.progress[q.id]?.correct >= 2)) ? `<button class="button primary" data-action="start">${icon('play')}${resume ? primaryLabel : pool === carQuestions ? '一般練習' : '汽車一般練習'}</button>` : ''}
         <details class="topic-picker" ${chosenTopics.size ? 'open' : ''}>
           <summary class="button">${icon('sliders')}加強練習${icon('chevron')}</summary>
           <fieldset><legend class="sr-only">加強題型，可複選</legend>
@@ -436,7 +463,7 @@ function homeMarkup(markedCount) {
           ${mastered ? `<circle class="ring-value" cx="34" cy="34" r="29" pathLength="100" stroke-dasharray="${percent} 100"/>` : ''}
         </svg>
         <div>
-          <strong class="stat-value">${mastered.toLocaleString('zh-TW')} <span class="stat-total">／ ${questions.length.toLocaleString('zh-TW')}</span></strong>
+          <strong class="stat-value">${mastered.toLocaleString('zh-TW')} <span class="stat-total">／ ${pool.length.toLocaleString('zh-TW')}</span></strong>
           <span class="stat-label">累計答對兩次</span>
         </div>
       </div>
@@ -460,7 +487,7 @@ function practiceMarkup(round) {
     <div class="quiz-top"><span>第 ${round.index + 1}／${round.ids.length} 題</span><a href="#home">返回首頁</a></div>
     <progress aria-label="本輪已作答題數" value="${Object.keys(round.answers).length}" max="${round.ids.length}"></progress>
     <article class="panel quiz">
-      <div class="quiz-meta"><span class="question-id">原題 #${id}</span>${markButton(question)}</div>
+      <div class="quiz-meta"><span class="question-id">原題 ${questionLabel(question)}</span>${markButton(question)}</div>
       <div class="topic-tags">${topicLabels(id, submitted)}</div>
       <h1 class="question" tabindex="-1">${escapeText(prompt)}</h1>
       ${figuresMarkup(question)}
@@ -480,7 +507,7 @@ function practiceMarkup(round) {
 function reviewItem(question, answer, expanded) {
   const prompt = question.prompt || '這個圖示代表什麼？';
   return `<details class="review-item" data-question="${question.id}" ${expanded.has(question.id) ? 'open' : ''}>
-    <summary><span class="question-id">#${question.id}</span><span>${escapeText(prompt)}</span>${icon('chevron')}</summary>
+    <summary><span class="question-id">${questionLabel(question)}</span><span>${escapeText(prompt)}</span>${icon('chevron')}</summary>
     <div class="review-body">
       <div class="topic-tags">${topicLabels(question.id, Number.isInteger(answer) || state.progress[question.id]?.correct || state.progress[question.id]?.wrongCount)}</div>
       ${figuresMarkup(question)}
@@ -488,7 +515,7 @@ function reviewItem(question, answer, expanded) {
       ${Number.isInteger(answer) || state.progress[question.id]?.correct || state.progress[question.id]?.wrongCount ? exceptionNote(question.id) : ''}
       <div class="review-controls">
         ${markButton(question, !Number.isInteger(answer))}
-        <a href="${escapeText(bank.source)}#page=${question.page}" target="_blank" rel="noopener">原題 PDF 第 ${question.page} 頁</a>
+        <a href="${escapeText(sourcePage(question))}" target="_blank" rel="noopener">原題 PDF 第 ${question.page} 頁</a>
       </div>
     </div>
   </details>`;
@@ -545,12 +572,13 @@ function render(focusSelector = '') {
   const round = state.round;
   const marked = questions.filter(({ id }) => state.progress[id]?.marked);
   const expanded = new Set([...app.querySelectorAll('.review-item[open]')].map(item => Number(item.dataset.question)));
-  const answered = questions.filter(({ id }) => state.progress[id]?.correct || state.progress[id]?.wrongCount ||
+  const pool = progressPool();
+  const answered = pool.filter(({ id }) => state.progress[id]?.correct || state.progress[id]?.wrongCount ||
     Object.hasOwn(round?.answers ?? {}, id)).length;
   const coverage = document.querySelector('#coverage');
-  coverage.max = questions.length || 1;
+  coverage.max = pool.length || 1;
   coverage.value = answered;
-  coverage.title = `已作答 ${answered}／${questions.length} 題（${(100 * answered / coverage.max).toFixed(1)}%）`;
+  coverage.title = `已作答 ${answered}／${pool.length} 題（${(100 * answered / coverage.max).toFixed(1)}%）`;
   coverage.setAttribute('aria-valuetext', coverage.title);
   countBadge.textContent = marked.length;
   countBadge.hidden = !marked.length;
